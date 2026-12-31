@@ -1,3 +1,27 @@
+// ===== Instruction Descriptor Table =====
+// modes: allowed addressing modes (0=REG, 1=DIR, 2=IMM, 3=IND)
+const INSTR = {
+    0x00: { name: 'HLT',  modes: [0] },
+    0x01: { name: 'LDA',  modes: [0, 1, 2, 3] },
+    0x02: { name: 'STA',  modes: [1, 3] },
+    0x03: { name: 'LDB',  modes: [0, 1, 2, 3] },
+    0x04: { name: 'ADD',  modes: [0, 1, 2, 3] },
+    0x05: { name: 'SUB',  modes: [0, 1, 2, 3] },
+    0x06: { name: 'AND',  modes: [0, 1, 2, 3] },
+    0x07: { name: 'OR',   modes: [0, 1, 2, 3] },
+    0x08: { name: 'JMP',  modes: [2] },
+    0x09: { name: 'JZ',   modes: [2] },
+    0x0A: { name: 'JC',   modes: [2] },
+    0x0B: { name: 'INC',  modes: [0, 3] },
+    0x0C: { name: 'DEC',  modes: [0, 3] },
+    0x0D: { name: 'XCHG', modes: [0] },
+    0x0E: { name: 'OUT',  modes: [0] },
+    0x0F: { name: 'CMP',  modes: [0, 1, 2, 3] },
+};
+
+const MODE_NAMES = ['REG', 'DIR', 'IMM', 'IND'];
+const NEEDS_OPERAND_MODE = new Set([1, 2]);
+
 class Simple8BitCPU {
     constructor() {
         this.reset();
@@ -26,11 +50,18 @@ class Simple8BitCPU {
     }
 
     load(program, addr = 0) {
-        if (addr + program.length > 256) {
-            throw new Error("Program exceeds memory size.");
+        if (!program || typeof program.length !== 'number') {
+            throw new Error('program must be an array-like of bytes');
+        }
+        if (addr < 0 || addr + program.length > 256) {
+            throw new Error(`Program does not fit in memory (addr=${addr}, len=${program.length}).`);
         }
         for (let i = 0; i < program.length; i++) {
-            this.mem[addr + i] = program[i] & 0xFF;
+            const byte = program[i];
+            if (typeof byte !== 'number') {
+                throw new Error(`program[${i}] is not a number: ${byte}`);
+            }
+            this.mem[addr + i] = byte & 0xFF;
         }
         this.PC = addr;
     }
@@ -79,7 +110,7 @@ class Simple8BitCPU {
                 }
                 break;
             
-            case 1:  // DTR
+            case 1:  // DIR
                 if (operand < 0 || operand > 255) {
                     throw new Error(`Memory address out of bounds: ${operand}`);
                 }
@@ -118,26 +149,22 @@ class Simple8BitCPU {
         const mode = (instruction >> 2) & 0x03;    // middle 2 bits
         const reg = instruction & 0x03;            // low 2 bits (register number)
 
-        let operand = reg;
-        let hasImmediateOperand = false;
-
-        if (mode === 1 || mode === 2 || 
-            (mode === 0 && (opcode === 0x08 || opcode === 0x09 || opcode === 0x0A))) {
-            operand = this.mem[this.PC + 1];
-            hasImmediateOperand = true;
+        const info = INSTR[opcode];
+        if (!info) {
+            throw new Error(`Unknown opcode: 0x${opcode.toString(16)}`);
         }
-
-        const opNames = {
-            0x00: 'HLT', 0x01: 'LDA', 0x02: 'STA', 0x03: 'LDB',
-            0x04: 'ADD', 0x05: 'SUB', 0x06: 'AND', 0x07: 'OR',
-            0x08: 'JMP', 0x09: 'JZ',  0x0A: 'JC',  0x0B: 'INC',
-            0x0C: 'DEC', 0x0D: 'XCHG', 0x0E: 'OUT', 0x0F: 'CMP'
-        };
-
-        const modeNames = ['REG', 'DIR', 'IMM', 'IND'];
+        if (!info.modes.includes(mode)) {
+            throw new Error(
+                `Instruction ${info.name} does not support mode ${MODE_NAMES[mode]}`
+            );
+        }
+        const hasImmediateOperand = NEEDS_OPERAND_MODE.has(mode);
+        const operand = hasImmediateOperand
+            ? this.mem[(this.PC + 1) & 0xFF]
+            : reg;
 
         if (this.debug) {
-            console.log(`  Decoding: OP=${opNames[opcode] || 'UNK'}, MODE=${modeNames[mode]}, REG=${reg}`);
+            console.log(`  Decoding: OP=${info.name}, MODE=${MODE_NAMES[mode]}, REG=${reg}`);
             if (hasImmediateOperand) {
                 console.log(`  Operand: 0x${operand.toString(16).padStart(2, '0')}`);
             }
@@ -145,8 +172,8 @@ class Simple8BitCPU {
         }
 
         // Execute instructions
-        let pcIncrement = 1;
-        
+        const pcIncrement = 1 + (hasImmediateOperand ? 1 : 0);
+
         switch(opcode) {
             case 0x00:  // HLT
                 this.halted = true;
@@ -158,7 +185,6 @@ class Simple8BitCPU {
                 this.A = valueLDA;
                 this.updateFlags(this.A);
                 if (this.debug) console.log(`  LDA: A ← ${valueLDA}`);
-                pcIncrement += hasImmediateOperand ? 1 : 0;
                 break;
 
             case 0x02: // STA
@@ -173,7 +199,6 @@ class Simple8BitCPU {
                   console.log(` STA: [B](${this.B}) ← A(${this.A})`);
                 }
               }
-              pcIncrement += hasImmediateOperand ? 1 : 0;
               break;
 
             case 0x03:  // LDB
@@ -181,35 +206,35 @@ class Simple8BitCPU {
                 this.B = valueLDB;
                 this.updateFlags(this.B);
                 if (this.debug) console.log(`  LDB: B ← ${valueLDB}`);
-                pcIncrement += hasImmediateOperand ? 1 : 0;
                 break;
 
-            case 0x04:  // ADD
+            case 0x04:{  // ADD
                 const addValue = this.getOperand(mode, operand);
-                const addResult = this.A + addValue;
+                const oldA = this.A;
+                const addResult = oldA + addValue;
                 this.flags.C = (addResult > 0xFF);
                 this.A = addResult & 0xFF;
                 this.updateFlags(this.A);
-                if (this.debug) console.log(`  ADD: A(${this.A - addValue}) + ${addValue} = ${this.A}, C=${this.flags.C}`);
-                pcIncrement += hasImmediateOperand ? 1 : 0;
+                if (this.debug) console.log(`  ADD: A(${oldA}) + ${addValue} = ${this.A}, C=${this.flags.C}`);
                 break;
+            }
 
-            case 0x05:  // SUB
+            case 0x05:{  // SUB
                 const subValue = this.getOperand(mode, operand);
-                const subResult = this.A - subValue;
+                const oldA = this.A;
+                const subResult = oldA - subValue;
                 this.flags.C = (subResult < 0);
                 this.A = subResult & 0xFF;
                 this.updateFlags(this.A);
-                if (this.debug) console.log(`  SUB: A(${this.A + subValue}) - ${subValue} = ${this.A}, C=${this.flags.C}`);
-                pcIncrement += hasImmediateOperand ? 1 : 0;
+                if (this.debug) console.log(`  SUB: A(${oldA}) - ${subValue} = ${this.A}, C=${this.flags.C}`);
                 break;
+            }
 
             case 0x06:  // AND
                 const andValue = this.getOperand(mode, operand);
                 this.A = this.A & andValue;
                 this.updateFlags(this.A);
                 if (this.debug) console.log(`  AND: A & ${andValue} = ${this.A}`);
-                pcIncrement += hasImmediateOperand ? 1 : 0;
                 break;
 
             case 0x07:  // OR
@@ -217,7 +242,6 @@ class Simple8BitCPU {
                 this.A = this.A | orValue;
                 this.updateFlags(this.A);
                 if (this.debug) console.log(`  OR: A | ${orValue} = ${this.A}`);
-                pcIncrement += hasImmediateOperand ? 1 : 0;
                 break;
 
             case 0x08:  // JMP
@@ -236,7 +260,6 @@ class Simple8BitCPU {
                     this.steps++;
                     return true;
                 }
-                pcIncrement += 1;
                 break;
 
             case 0x0A:  // JC
@@ -246,7 +269,6 @@ class Simple8BitCPU {
                     this.steps++;
                     return true;
                 }
-                pcIncrement += 1;
                 break;
 
             case 0x0B:  // INC
@@ -309,6 +331,7 @@ class Simple8BitCPU {
                 const temp = this.A;
                 this.A = this.B;
                 this.B = temp;
+                this.updateFlags(this.A);
                 if (this.debug) console.log(`  XCHG: A↔B, now A=${this.A}, B=${this.B}`);
                 break;
 
@@ -322,15 +345,15 @@ class Simple8BitCPU {
                 this.flags.Z = (cmpResult === 0);
                 this.flags.C = (this.A < cmpValue);
                 if (this.debug) console.log(`  CMP: A(${this.A}) - ${cmpValue}, Z=${this.flags.Z}, C=${this.flags.C}`);
-                pcIncrement += hasImmediateOperand ? 1 : 0;
                 break;
 
             default:
+                // Unreachable: opcode validity guaranteed by the INSTR table at decode stage
                 throw new Error(`Unimplemented opcode: 0x${opcode.toString(16)}`);
         }
 
         // Update PC
-        this.PC += pcIncrement;
+        this.PC = (this.PC + pcIncrement) & 0xFF;
         this.steps++;
 
         if (this.debug) {
@@ -342,10 +365,12 @@ class Simple8BitCPU {
     }
 
     run(max = 1000) {
-        while (this.steps < max && !this.halted) {
+        let n = 0;
+        while (n < max && !this.halted) {
             if (!this.step()) break;
+            n++;
         }
-        if (!this.halted && this.steps >= max) {
+        if (!this.halted && n >= max) {
             console.warn(`Halted after ${max} steps.`);
         }
         return {
